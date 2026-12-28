@@ -12,7 +12,15 @@
 #import <Foundation/Foundation.h>
 #import <xpc/xpc.h>
 #include <stdio.h>
-#include "xpf.h"
+
+// xpf.h is not self-contained (it pulls in XPF's private Fat.h / PatchFinder.h
+// etc., which are not shipped here), so declare just the C ABI entry points we
+// call. These are exported by lara/lib/libxpf.dylib.
+extern int xpf_start_with_kernel_path(const char *kernelPath);
+extern xpc_object_t xpf_construct_offset_dictionary(const char *sets[]);
+extern const char *xpf_get_error(void);
+extern void xpf_print_all_items(void);
+extern void xpf_stop(void);
 
 static void emit_json_string(FILE *f, const char *s) {
     fputc('"', f);

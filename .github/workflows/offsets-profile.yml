@@ -84,10 +84,17 @@ jobs:
           ls -l work/kernelcache
 
       # ---- XPF: resolve struct offsets from the kernelcache ----------------
+      - name: check runner arch
+        run: |
+          echo "runner arch: $(uname -m)  macOS: $(sw_vers -productVersion)"
+          if [ "$(uname -m)" != "arm64" ]; then
+            echo "::error::libxpf.dylib is arm64/arm64e only; this runner is $(uname -m). Use an Apple Silicon macOS runner."
+            exit 1
+          fi
+
       - name: build xpf_dump
         run: |
           clang -arch arm64 -fobjc-arc -O2 \
-            -I lara/headers \
             scripts/ci/xpf_dump.m \
             lara/lib/libxpf.dylib \
             -framework Foundation \
