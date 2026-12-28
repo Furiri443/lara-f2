@@ -28,9 +28,14 @@ on:
         description: iOS build
         default: "24A5390f"
         required: true
+      kernelcache_path:
+        description: path in repo to the kernelcache (preferred)
+        default: "ci/kernelcache/iPhone13,2-24A5390f.im4p"
+        required: false
       kernelcache_url:
-        description: URL of the kernelcache XPF should parse
-        required: true
+        description: URL fallback when the repo path is absent
+        required: false
+        default: ""
       build_app:
         description: build the ldid-signed IPA that bundles the profile
         type: boolean
@@ -66,7 +71,16 @@ jobs:
       - name: fetch kernelcache
         run: |
           mkdir -p work
-          curl -fL --retry 3 -o work/kernelcache "${{ inputs.kernelcache_url }}"
+          KP="${{ inputs.kernelcache_path }}"
+          if [ -n "$KP" ] && [ -f "$KP" ]; then
+            cp "$KP" work/kernelcache
+            echo "using kernelcache from repo: $KP"
+          elif [ -n "${{ inputs.kernelcache_url }}" ]; then
+            curl -fL --retry 3 -o work/kernelcache "${{ inputs.kernelcache_url }}"
+          else
+            echo "::error::no kernelcache (set kernelcache_path to a committed file or kernelcache_url)"
+            exit 1
+          fi
           ls -l work/kernelcache
 
       # ---- XPF: resolve struct offsets from the kernelcache ----------------
