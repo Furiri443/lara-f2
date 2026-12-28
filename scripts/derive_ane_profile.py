@@ -521,9 +521,12 @@ def derive_ane(raw: bytes):
         if ktext is not None:
             _, kva, kfo, kfsz, _ = ktext
             control = find_host_stats(raw[kfo:kfo + kfsz], kva)
+            kbase = kern.seg("__TEXT")[1] if kern.seg("__TEXT") else None
+            kspan = max(s[1] + s[4] for s in kern.segs)  # max vmaddr+vmsize
             relay = {
-                "static_kernel_base": kern.seg("__TEXT")[1]
-                if kern.seg("__TEXT") else None,
+                "static_kernel_base": kbase,
+                "text_exec_base": kva,
+                "image_size": (kspan - kbase) if kbase else None,
                 "relay_host_control": control,
                 "host_vm_info64_control_base": control,
                 "bulk_ack_control_base": control + 0x28,
