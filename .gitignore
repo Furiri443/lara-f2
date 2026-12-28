@@ -17,3 +17,6 @@ __pycache__/
 
 # Release checksums
 *.ipa.sha256
+
+# Local Ed25519 signing key for offset profiles (do not commit)
+signing/
