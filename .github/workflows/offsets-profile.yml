@@ -1,0 +1,139 @@
+name: offsets-profile
+
+# Assemble + sign the iPhone13,2 / 24A5390f (A14 / H13) offsets profile.
+#
+# The ANE carrier/relay/bulk, ane_template slot map and sealed template catalog
+# are derived here from the kernelcache (scripts/derive_ane_profile.py,
+# scripts/build_a14_profile.py). The XNU-24A struct side (lara_offsets,
+# carrier_offsets, va_layout, slide_leak) comes from XPF -- wire the libxpf
+# build/run into the "xpf offsets" step below so it writes XPF_JSON. Until then
+# the run produces the ANE-only draft (which does NOT validate on device) and
+# skips signing.
+#
+# Signing uses the local Ed25519 key, provided as the repository secret
+# LARA_OFFSETS_ED25519_PEM (the PEM private key; its public half is already
+# compiled into offsets_pubkey.h as the secondary trusted key). When the
+# profile is complete and the secret is present, the signed profile is placed
+# under lara/kexploit/offsets_profiles/ and committed so the app bundles it and
+# lara_profile_seed_bundled seeds it on-device.
+
+on:
+  workflow_dispatch:
+    inputs:
+      machine:
+        description: device identifier
+        default: "iPhone13,2"
+        required: true
+      build:
+        description: iOS build
+        default: "24A5390f"
+        required: true
+      kernelcache_url:
+        description: URL of the raw kernelcache (IM4P/LZFSE or Mach-O)
+        required: true
+      commit:
+        description: commit the signed profile back to this branch
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+jobs:
+  build-profile:
+    runs-on: ubuntu-latest
+    env:
+      MACHINE: ${{ inputs.machine }}
+      BUILD: ${{ inputs.build }}
+    steps:
+      - name: checkout
+        uses: actions/checkout@v4
+
+      - name: setup python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: install deps
+        run: pip install lzfse
+
+      - name: fetch kernelcache
+        run: |
+          mkdir -p work
+          curl -fL --retry 3 -o work/kernelcache "${{ inputs.kernelcache_url }}"
+          ls -l work/kernelcache
+
+      # ---- XPF offsets (struct side) --------------------------------------
+      # Wire the libxpf build + run here so it writes work/xpf.json with
+      # { lara_offsets (>=68), carrier_offsets, va_layout, slide_leak
+      #   [, remote_call, slide_pin] } for this machine/build. Until that is in
+      # place a committed ci/xpf/<machine>-<build>.json is used if present;
+      # otherwise the build falls back to the ANE-only draft.
+      - name: xpf offsets
+        id: xpf
+        run: |
+          COMMITTED="ci/xpf/${MACHINE}-${BUILD}.json"
+          if [ -f "$COMMITTED" ]; then
+            cp "$COMMITTED" work/xpf.json
+            echo "have=1" >> "$GITHUB_OUTPUT"
+          else
+            echo "no XPF offsets yet -- producing ANE-only draft"
+            echo "have=0" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: assemble profile
+        run: |
+          if [ "${{ steps.xpf.outputs.have }}" = "1" ]; then
+            python scripts/build_a14_profile.py \
+              --kernelcache work/kernelcache --repo . \
+              --xpf-offsets work/xpf.json \
+              --out "work/${MACHINE}-${BUILD}.profile.json"
+          else
+            python scripts/build_a14_profile.py \
+              --kernelcache work/kernelcache --repo . \
+              --out "work/${MACHINE}-${BUILD}.profile.json" || true
+          fi
+
+      - name: upload draft (no XPF)
+        if: steps.xpf.outputs.have != '1'
+        uses: actions/upload-artifact@v4
+        with:
+          name: a14-profile-draft
+          path: work/*.profile.json
+
+      - name: sign + place
+        if: steps.xpf.outputs.have == '1'
+        env:
+          KEY_PEM: ${{ secrets.LARA_OFFSETS_ED25519_PEM }}
+        run: |
+          if [ -z "$KEY_PEM" ]; then
+            echo "::error::LARA_OFFSETS_ED25519_PEM secret is not set"
+            exit 1
+          fi
+          umask 077
+          printf '%s\n' "$KEY_PEM" > work/key.pem
+          python scripts/sign_offsets_profile.py \
+            --profile "work/${MACHINE}-${BUILD}.profile.json" \
+            --key work/key.pem \
+            --out "lara/kexploit/offsets_profiles/${MACHINE}-${BUILD}.signed.v4.json"
+          rm -f work/key.pem
+
+      - name: upload signed
+        if: steps.xpf.outputs.have == '1'
+        uses: actions/upload-artifact@v4
+        with:
+          name: a14-profile-signed
+          path: lara/kexploit/offsets_profiles/*.signed.v4.json
+
+      - name: commit signed profile
+        if: steps.xpf.outputs.have == '1' && inputs.commit
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add "lara/kexploit/offsets_profiles/${MACHINE}-${BUILD}.signed.v4.json"
+          if git diff --cached --quiet; then
+            echo "no change to commit"
+          else
+            git commit -m "ci: sign ${MACHINE}/${BUILD} offsets profile"
+            git push
+          fi
