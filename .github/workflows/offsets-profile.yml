@@ -50,7 +50,7 @@ permissions:
 
 jobs:
   profile:
-    runs-on: macos-26
+    runs-on: macos-26-intel
     env:
       MACHINE: ${{ inputs.machine }}
       BUILD: ${{ inputs.build }}
