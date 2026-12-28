@@ -1,19 +1,27 @@
-# XPF struct-offset inputs for the offsets-profile workflow
+# XPF / Worker inputs for the offsets-profile workflow
 
-Drop `<machine>-<build>.json` here (e.g. `iPhone13,2-24A5390f.json`) to feed the
-`offsets-profile` GitHub workflow the XNU-24A struct side that XPF resolves:
+The `offsets-profile` workflow runs XPF on the kernelcache itself, so the struct
+side (lara_offsets, carrier_offsets) is produced automatically -- nothing needs
+to be committed here for it.
+
+What XPF does NOT resolve are lara's exploit-tuning blocks: `slide_leak` and
+`remote_call`. These are not fabricated by CI. To make a profile that loads on
+device, drop a Worker export named `<machine>-<build>.extra.json` here, e.g.
+`iPhone13,2-24A5390f.extra.json`:
 
 ```json
 {
-  "lara_offsets":   { "<name>": <u32>, ... },   // >= 68 entries (all of gLaraOffsets)
-  "carrier_offsets":{ "proc_p_fd": <u32>, ... },// the 11 required carrier offsets
-  "va_layout":      { "schema": 1, "kind": "kernel_va_layout", ... },
-  "slide_leak":     { "schema": 1, "kind": "kaslr_decmpfs_leak", ... },
-  "remote_call":    { ... },                    // optional (post-krw)
-  "slide_pin":      { ... }                     // optional
+  "slide_leak":  { "schema": 1, "kind": "kaslr_decmpfs_leak", ... },
+  "remote_call": { ... },                 // optional, post-krw
+  "carrier_offsets": { ... }              // optional: override XPF's values
 }
 ```
 
-build_a14_profile.py splices these into the profile; the workflow then signs and
-bundles it. Prefer wiring the libxpf build to emit this file directly in the
-workflow's "xpf offsets" step instead of committing it.
+`scripts/xpf_to_lara.py --merge` splices these in; `build_a14_profile.py` then
+assembles the full profile and the workflow signs it. Without a `slide_leak`
+block the profile is still signed and bundled but marked incomplete -- do not
+load it on device.
+
+The raw XPF dump from each run is uploaded as the `a14-profile` artifact
+(`raw_xpf.json`); use it to see XPF's real item names and fill any unmatched
+offset via `OVERRIDES` in scripts/xpf_to_lara.py.
