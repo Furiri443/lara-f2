@@ -1,0 +1,161 @@
+name: offsets-profile
+
+# End-to-end CI/CD for an offsets profile: run XPF against a kernelcache, map
+# its struct offsets into a lara profile, add the derived ANE block, sign it
+# with the local Ed25519 key, bundle it, and build the (unsigned, ldid-signed)
+# app that ships it. Defaults target iPhone13,2 / 24A5390f (A14 / H13).
+#
+# XPF (lara/lib/libxpf.dylib, arm64/arm64e) only runs on macOS, so the whole
+# job runs on the macos runner. The struct side (lara_offsets, carrier_offsets)
+# comes from XPF; the ANE carrier/relay/bulk + template slot map come from the
+# kernelcache (build_a14_profile.py); va_layout is the classic A14 layout.
+# slide_leak / remote_call are lara exploit-tuning blocks XPF does not resolve
+# and that are not fabricated here: drop a Worker export at
+# ci/xpf/<machine>-<build>.extra.json to splice them in. Without slide_leak the
+# profile is assembled and signed but marked incomplete (do not load on device).
+#
+# Secret: LARA_OFFSETS_ED25519_PEM (PEM private key; its public half is the
+# secondary trusted key in offsets_pubkey.h).
+
+on:
+  workflow_dispatch:
+    inputs:
+      machine:
+        description: device identifier
+        default: "iPhone13,2"
+        required: true
+      build:
+        description: iOS build
+        default: "24A5390f"
+        required: true
+      kernelcache_url:
+        description: URL of the kernelcache XPF should parse
+        required: true
+      build_app:
+        description: build the ldid-signed IPA that bundles the profile
+        type: boolean
+        default: true
+      commit:
+        description: commit the signed profile back to this branch
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+jobs:
+  profile:
+    runs-on: macos-26
+    env:
+      MACHINE: ${{ inputs.machine }}
+      BUILD: ${{ inputs.build }}
+    steps:
+      - name: checkout
+        uses: actions/checkout@v4
+
+      - name: setup python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: install deps
+        run: |
+          pip install lzfse
+          brew list ldid >/dev/null 2>&1 || brew install ldid
+
+      - name: fetch kernelcache
+        run: |
+          mkdir -p work
+          curl -fL --retry 3 -o work/kernelcache "${{ inputs.kernelcache_url }}"
+          ls -l work/kernelcache
+
+      # ---- XPF: resolve struct offsets from the kernelcache ----------------
+      - name: build xpf_dump
+        run: |
+          clang -arch arm64 -fobjc-arc -O2 \
+            -I lara/headers \
+            scripts/ci/xpf_dump.m \
+            lara/lib/libxpf.dylib \
+            -framework Foundation \
+            -Wl,-rpath,@executable_path/lara/lib \
+            -o work/xpf_dump
+          mkdir -p work/lara/lib
+          cp lara/lib/libxpf.dylib work/lara/lib/
+
+      - name: run xpf_dump
+        run: |
+          ./work/xpf_dump work/kernelcache > work/raw_xpf.json
+          echo "raw XPF items: $(python -c 'import json;print(len(json.load(open("work/raw_xpf.json"))))')"
+
+      - name: map to lara struct side
+        id: map
+        run: |
+          EXTRA="ci/xpf/${MACHINE}-${BUILD}.extra.json"
+          ARGS="--raw work/raw_xpf.json --out work/xpf.json"
+          [ -f "$EXTRA" ] && ARGS="$ARGS --merge $EXTRA"
+          if python scripts/xpf_to_lara.py $ARGS; then
+            echo "struct_complete=1" >> "$GITHUB_OUTPUT"
+          else
+            echo "struct_complete=0" >> "$GITHUB_OUTPUT"
+            echo "::warning::XPF struct side incomplete -- see missing list above"
+          fi
+
+      - name: assemble profile
+        run: |
+          python scripts/build_a14_profile.py \
+            --kernelcache work/kernelcache --repo . \
+            --xpf-offsets work/xpf.json \
+            --out "work/${MACHINE}-${BUILD}.profile.json" || true
+
+      - name: sign + place
+        id: sign
+        env:
+          KEY_PEM: ${{ secrets.LARA_OFFSETS_ED25519_PEM }}
+        run: |
+          if [ -z "$KEY_PEM" ]; then
+            echo "::error::LARA_OFFSETS_ED25519_PEM secret is not set (or empty)"
+            exit 1
+          fi
+          umask 077
+          printf '%s\n' "$KEY_PEM" > work/key.pem
+          python scripts/sign_offsets_profile.py \
+            --profile "work/${MACHINE}-${BUILD}.profile.json" \
+            --key work/key.pem \
+            --out "lara/kexploit/offsets_profiles/${MACHINE}-${BUILD}.signed.v4.json"
+          rm -f work/key.pem
+          echo "signed=1" >> "$GITHUB_OUTPUT"
+
+      - name: upload profile artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: a14-profile
+          path: |
+            lara/kexploit/offsets_profiles/*.signed.v4.json
+            work/raw_xpf.json
+            work/*.profile.json
+
+      - name: build app (ldid-signed IPA)
+        if: inputs.build_app
+        run: |
+          chmod +x scripts/build_ipa.sh
+          ./scripts/build_ipa.sh
+
+      - name: upload ipa
+        if: inputs.build_app
+        uses: actions/upload-artifact@v4
+        with:
+          name: lara-ipa
+          path: build/lara.ipa
+
+      - name: commit signed profile
+        if: inputs.commit && steps.sign.outputs.signed == '1'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add "lara/kexploit/offsets_profiles/${MACHINE}-${BUILD}.signed.v4.json"
+          if git diff --cached --quiet; then
+            echo "no change to commit"
+          else
+            git commit -m "ci: sign ${MACHINE}/${BUILD} offsets profile (struct_complete=${{ steps.map.outputs.struct_complete }})"
+            git push
+          fi
