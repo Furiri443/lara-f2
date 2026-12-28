@@ -52,6 +52,36 @@ model that Terminus's A14 bring-up hit a wall on at `createProgramInstanceForMod
 So the H13 redirect carrier above is expected to carry lara's R/W where the
 Terminus zero model could not.
 
+## ane_template block (device-independent h13 template constants)
+
+`scripts/derive_ane_profile.py --templates lara/kexploit` reads the shipped
+h13-native HWX templates (`leak23_h13.hwx`, `f2leak_tpl_h13.hwx`). These values
+are the same for every H13 device. Raw output: `a14_h13_ane_template.json`.
+
+`slots` (plane-ids) come from the write model's 6-entry store-descriptor table
+(stride `0x134` from `0x4310`); the read model is a subset of the same planes,
+so the write model is authoritative and both patches are unified onto it:
+
+| slot | plane | | slot | plane |
+|---|---|---|---|---|
+| x20_lo | `0x16b` | | x21_hi | `0x165` |
+| x20_hi | `0x16c` | | x28_add | `0x129` |
+| x21_lo | `0x171` | | x20_add | `0x13d` |
+
+`patch_offsets` (`por`/`pow`) = the `po_*` constants already hardcoded in
+`krw_apply_h13_template_offsets`. Confidence of the rest:
+
+| field | value | confidence |
+|---|---|---|
+| read.delta20 / delta28 | `0xb0` / `0x8` | **solid** (baked, functional) |
+| read.out_offset | `0x80` | solid (loader default) |
+| write.delta28 / delta20 | `0x18` / `0` | solid (`0x18` per libkrw comment, not the baked `0x8`) |
+| benign.v64_low / high | `1` / `1` | solid (V64 = `0x1_00000001`) |
+| benign.delta20 / delta28 | `0xb0` / `0x8` | solid |
+| x28_lo / x28_hi | `0x129` | placeholder — no h13 descriptor; loader only bounds/range-checks them |
+| store.offset, read.resource/pointer/final_offset | `0x100`/`0x108`/`0x108`/`0x80` | placeholder — confirmed **not** used on the emit path, only bounds/range-checked (`delta28 == resource − store`) |
+| **read.v_sub** | `0` | **NEEDS on-device validation** — functional (`V = T − v_sub`); only truly unknown field |
+
 ## Still required to assemble a loadable, signed profile
 
 A profile only validates (`lara_profile_validate_root`) with the full set, so
@@ -60,10 +90,8 @@ these must be supplied before signing:
 1. **68 kernel struct offsets** (`lara_offsets`) + **11 `carrier_offsets`** +
    **`va_layout`** + **`slide_leak`** — from XPF (building on CI). These are
    XNU-24A struct layout, not ANE/device specific.
-2. **`ane_template` slot map** for `leak23_h13`: `at_slots_*` and
-   `at_write_delta28` (the `po_*` patch offsets are already hardcoded in
-   `krw_apply_h13_template_offsets`; `at_read_out_offset` defaults to `0x80`).
-   Derived from the `leak23_h13.hwx` template, not the kernelcache.
+2. **`ane_template` slot map** for `leak23_h13` — **DERIVED** (see below);
+   one field (`read.v_sub`) still needs on-device confirmation.
 3. Merge (1)+(2)+(the ANE block above) into one `profile` object, sign with
    `scripts/sign_offsets_profile.py` (local Ed25519 key; verifies via the
    secondary key added to `offsets_pubkey.h`), bundle + seed to

@@ -552,11 +552,86 @@ def derive_ane(raw: bytes):
     }
 
 
+# ---- ane_template slot map (from the h13-native HWX templates) ----
+
+# krw_apply_h13_template_offsets: byte offsets of the store-descriptor plane-id
+# fields in each template. The write model (leak23_h13) has the full 6-entry
+# descriptor table on a 0x134 stride; the read model (f2leak_tpl_h13) reuses a
+# subset. Reading the baked-in plane-id at each descriptor yields at_slots_*.
+PO_W_PLANE = {  # register -> byte offset in leak23_h13.hwx
+    "x20_lo": 0x4310, "x20_hi": 0x4444, "x21_lo": 0x4578,
+    "x21_hi": 0x46ac, "x28_add": 0x47e0, "x20_add": 0x4914,
+}
+
+
+def derive_template_slots(tpl_dir):
+    import os
+    w = open(os.path.join(tpl_dir, "leak23_h13.hwx"), "rb").read()
+    r = open(os.path.join(tpl_dir, "f2leak_tpl_h13.hwx"), "rb").read()
+
+    def u(b, o):
+        return struct.unpack_from("<I", b, o)[0]
+
+    # Authoritative slot plane-ids come from the write (store) model, so the
+    # read model is retargeted to the same planes the write model stores to.
+    slots = {k: u(w, off) for k, off in PO_W_PLANE.items()}
+    # x28_lo/x28_hi have no descriptor in the h13 write model (x28 is a base
+    # register, advanced only via x28_add). They are never used by the read or
+    # write patch; the loader only bounds-checks and range-checks them. Reuse
+    # the x28_add plane so they are a valid, in-bounds, non-zero plane-id.
+    slots["x28_lo"] = slots["x28_add"]
+    slots["x28_hi"] = slots["x28_add"]
+
+    read_delta28 = u(r, 0x4700)               # functional (patched into model)
+    # store/resource/pointer/final are only bounds- and range-checked by the
+    # loader (libkrw.m template-bounds array); they are never used on the emit
+    # path. Choose valid values honouring the loader's constraints:
+    #   store.offset: 8-aligned, 0<v<=0x10000; resource/pointer: 0<v<0x1000;
+    #   read.delta28 == (resource_offset - store_offset) & 0xffffffff.
+    store_offset = 0x100
+    resource_offset = (store_offset + read_delta28) & 0xffffffff
+    return {
+        "ane_template.slots": slots,
+        "store.offset": store_offset,
+        "read.resource_offset": resource_offset,
+        "read.pointer_offset": resource_offset,
+        "read.final_offset": 0x80,
+        "read.v_sub": 0,                      # FUNCTIONAL, validate on device
+        "read.delta20": u(r, 0x45cc),         # functional (baked 0xb0)
+        "read.delta28": read_delta28,         # functional (baked 0x8)
+        "read.out_offset": 0x80,              # loader default when absent
+        "write.delta28": 0x18,                # per libkrw comment (not baked 0x8)
+        "write.delta20": 0,
+        "benign.v64_low": u(r, 0x4348),       # 1  (benign V64 = 0x1_00000001)
+        "benign.v64_high": u(r, 0x447c),      # 1
+        "benign.delta20": u(r, 0x45cc),       # 0xb0
+        "benign.delta28": read_delta28,       # 0x8
+    }
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("kernelcache")
+    ap.add_argument("kernelcache", nargs="?")
+    ap.add_argument("--templates", metavar="DIR",
+                    help="derive ane_template at_slots_* from HWX templates in DIR")
     ap.add_argument("--json", action="store_true")
     args = ap.parse_args()
+    if args.templates:
+        res = derive_template_slots(args.templates)
+        if args.json:
+            import json
+            print(json.dumps(res, indent=2))
+        else:
+            for k, v in res.items():
+                if isinstance(v, dict):
+                    print(k)
+                    for kk, vv in v.items():
+                        print("  %-9s %#x (%d)" % (kk, vv, vv))
+                else:
+                    print("%-18s %#x (%d)" % (k, v, v))
+        return
+    if not args.kernelcache:
+        ap.error("kernelcache path required (or use --templates DIR)")
     raw = load_macho(args.kernelcache)
     res = derive_ane(raw)
     if args.json:
