@@ -196,11 +196,26 @@ struct SettingsView: View {
                         DispatchQueue.global(qos: .userInitiated).async {
                             let access = url.startAccessingSecurityScopedResource()
                             defer { if access { url.stopAccessingSecurityScopedResource() } }
-                            let path = String(cString: lara_export_xpf_offsets_path(url.path))
+                            // Copy the picked file into Documents first: XPF opens a
+                            // path with raw open(), which fails on a security-scoped /
+                            // iCloud URL. FileManager.copyItem coordinates the download.
+                            let fm = FileManager.default
+                            var localkc = ""
+                            if let docs = fm.urls(for: .documentDirectory, in: .userDomainMask).first {
+                                let dest = docs.appendingPathComponent("kernelcache")
+                                do {
+                                    if fm.fileExists(atPath: dest.path) { try fm.removeItem(at: dest) }
+                                    try fm.copyItem(at: url, to: dest)
+                                    localkc = dest.path
+                                } catch {
+                                    localkc = ""
+                                }
+                            }
+                            let path = localkc.isEmpty ? "" : String(cString: lara_export_xpf_offsets_path(localkc))
                             DispatchQueue.main.async {
                                 exportingxpf = false
                                 if path.isEmpty {
-                                    Alertinator.shared.alert(title: "Export failed", body: "Could not read that file with XPF. Pick the kernelcache (e.g. kernelcache.release.iphone13).", actionLabel: "OK", action: {})
+                                    Alertinator.shared.alert(title: "Export failed", body: "Could not copy/parse that file. Make sure it is downloaded locally (not an iCloud placeholder) and is the kernelcache (e.g. kernelcache.release.iphone13).", actionLabel: "OK", action: {})
                                 } else {
                                     Alertinator.shared.alert(title: "XPF offsets exported", body: "Saved to:\n\(path)\n\nPull it off via Finder -> iPhone -> Files -> lara.", actionLabel: "OK", action: {})
                                 }
