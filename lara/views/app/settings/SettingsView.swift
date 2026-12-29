@@ -172,6 +172,15 @@ struct SettingsView: View {
                         })
                         .foregroundColor(.red)
                     }
+
+                    Button("Export XPF Offsets", action: {
+                        let path = String(cString: lara_export_xpf_offsets())
+                        if path.isEmpty {
+                            Alertinator.shared.alert(title: "Export failed", body: "Import a kernelcache first (Import Kernelcache), then tap Export XPF Offsets again.", actionLabel: "OK", action: {})
+                        } else {
+                            Alertinator.shared.alert(title: "XPF offsets exported", body: "Saved to:\n\(path)\n\nPull it off via Finder -> iPhone -> Files -> lara, then run scripts/xpf_to_lara.py on it to build the profile.", actionLabel: "OK", action: {})
+                        }
+                    })
                 } header: {
                     HeaderLabel(text: "Kernelcache", icon: "cpu")
                 } footer: {
