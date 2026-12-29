@@ -18,7 +18,13 @@ xcodebuild \
   CODE_SIGN_IDENTITY="" \
   CODE_SIGN_ENTITLEMENTS="Config/lara.entitlements" \
   archive \
-  -archivePath "$PWD/build/lara.xcarchive" 2>&1 | xcpretty
+  -archivePath "$PWD/build/lara.xcarchive" 2>&1 | tee build/xcodebuild.log | xcpretty || {
+    echo
+    echo "=== xcodebuild FAILED — raw compiler error lines ==="
+    grep -nE "error:|fatal error|ld: |[Uu]ndefined symbol|duplicate symbol|The following build commands failed|clang: error" build/xcodebuild.log | grep -vE "will be an error in a future|Swift 6 language mode" | tail -80
+    echo "=== end error excerpt ==="
+    exit 65
+  }
 
 APP_PATH="$PWD/build/lara.xcarchive/Products/Applications/lara.app"
 if [ ! -d "$APP_PATH" ]; then
