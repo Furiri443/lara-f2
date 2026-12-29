@@ -39,6 +39,8 @@ struct SettingsView: View {
     @State private var showkcacheimport: Bool = false
     @State private var importingkcache: Bool = false
     @State private var showkcachetips: Bool = false
+    @State private var showxpfexport: Bool = false
+    @State private var exportingxpf: Bool = false
     @State private var stashingKRWNow: Bool = false
     @State private var refreshingProfile: Bool = false
     
@@ -173,14 +175,38 @@ struct SettingsView: View {
                         .foregroundColor(.red)
                     }
 
-                    Button("Export XPF Offsets", action: {
-                        let path = String(cString: lara_export_xpf_offsets())
-                        if path.isEmpty {
-                            Alertinator.shared.alert(title: "Export failed", body: "Import a kernelcache first (Import Kernelcache), then tap Export XPF Offsets again.", actionLabel: "OK", action: {})
+                    Button(action: {
+                        guard !exportingxpf else { return }
+                        showxpfexport = true
+                    }) {
+                        if exportingxpf {
+                            HStack {
+                                Text("Exporting XPF Offsets...")
+                                Spacer()
+                                ProgressView()
+                            }
                         } else {
-                            Alertinator.shared.alert(title: "XPF offsets exported", body: "Saved to:\n\(path)\n\nPull it off via Finder -> iPhone -> Files -> lara, then run scripts/xpf_to_lara.py on it to build the profile.", actionLabel: "OK", action: {})
+                            Text("Export XPF Offsets")
                         }
-                    })
+                    }
+                    .disabled(exportingxpf)
+                    .fileImporter(isPresented: $showxpfexport, allowedContentTypes: [.data], allowsMultipleSelection: false) { result in
+                        guard case .success(let urls) = result, let url = urls.first else { return }
+                        exportingxpf = true
+                        DispatchQueue.global(qos: .userInitiated).async {
+                            let access = url.startAccessingSecurityScopedResource()
+                            defer { if access { url.stopAccessingSecurityScopedResource() } }
+                            let path = String(cString: lara_export_xpf_offsets_path(url.path))
+                            DispatchQueue.main.async {
+                                exportingxpf = false
+                                if path.isEmpty {
+                                    Alertinator.shared.alert(title: "Export failed", body: "Could not read that file with XPF. Pick the kernelcache (e.g. kernelcache.release.iphone13).", actionLabel: "OK", action: {})
+                                } else {
+                                    Alertinator.shared.alert(title: "XPF offsets exported", body: "Saved to:\n\(path)\n\nPull it off via Finder -> iPhone -> Files -> lara.", actionLabel: "OK", action: {})
+                                }
+                            }
+                        }
+                    }
                 } header: {
                     HeaderLabel(text: "Kernelcache", icon: "cpu")
                 } footer: {
