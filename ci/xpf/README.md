@@ -1,27 +1,31 @@
-# XPF / Worker inputs for the offsets-profile workflow
+# XPF struct-side inputs for the offsets-profile workflow
 
-The `offsets-profile` workflow runs XPF on the kernelcache itself, so the struct
-side (lara_offsets, carrier_offsets) is produced automatically -- nothing needs
-to be committed here for it.
+**libxpf.dylib ships as an iOS (device) dylib**, so XPF cannot be linked or run
+on a macOS GitHub runner. The `offsets-profile` workflow therefore does NOT run
+XPF. It derives the ANE block from the kernelcache in CI (pure Python) and takes
+the kernel struct side from a file committed here:
 
-What XPF does NOT resolve are lara's exploit-tuning blocks: `slide_leak` and
-`remote_call`. These are not fabricated by CI. To make a profile that loads on
-device, drop a Worker export named `<machine>-<build>.extra.json` here, e.g.
-`iPhone13,2-24A5390f.extra.json`:
+`ci/xpf/<machine>-<build>.json`, e.g. `iPhone13,2-24A5390f.json`:
 
 ```json
 {
-  "slide_leak":  { "schema": 1, "kind": "kaslr_decmpfs_leak", ... },
-  "remote_call": { ... },                 // optional, post-krw
-  "carrier_offsets": { ... }              // optional: override XPF's values
+  "lara_offsets":    { "off_proc_p_pid": 96, ... },  // all 68 gLaraOffsets
+  "carrier_offsets": { "proc_p_fd": 20, ... },        // the 11 required
+  "va_layout":       { "schema": 1, "kind": "kernel_va_layout", ... },
+  "slide_leak":      { "schema": 1, "kind": "kaslr_decmpfs_leak", ... },
+  "remote_call":     { ... }                          // optional, post-krw
 }
 ```
 
-`scripts/xpf_to_lara.py --merge` splices these in; `build_a14_profile.py` then
-assembles the full profile and the workflow signs it. Without a `slide_leak`
-block the profile is still signed and bundled but marked incomplete -- do not
-load it on device.
+Produce this file by running XPF where it can run:
 
-The raw XPF dump from each run is uploaded as the `a14-profile` artifact
-(`raw_xpf.json`); use it to see XPF's real item names and fill any unmatched
-offset via `OVERRIDES` in scripts/xpf_to_lara.py.
+- **On an iOS device**: build `scripts/ci/xpf_dump.m` for iOS against
+  `lara/lib/libxpf.dylib`, run it on the target to dump the raw XPF items, then
+  map them to lara names with `scripts/xpf_to_lara.py` (add slide_leak /
+  remote_call, which XPF does not resolve, from the Worker).
+- **From XPF source**: build a macOS XPF CLI from source and emit the same JSON;
+  that build step could then run directly in this workflow.
+
+Without this file the workflow still assembles + signs an ANE-only draft and
+builds the app, but the draft is not device-loadable (the on-device validator
+rejects it for the missing struct/slide_leak blocks).

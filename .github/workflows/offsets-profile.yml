@@ -1,18 +1,18 @@
 name: offsets-profile
 
-# End-to-end CI/CD for an offsets profile: run XPF against a kernelcache, map
-# its struct offsets into a lara profile, add the derived ANE block, sign it
-# with the local Ed25519 key, bundle it, and build the (unsigned, ldid-signed)
-# app that ships it. Defaults target iPhone13,2 / 24A5390f (A14 / H13).
+# End-to-end CI/CD for an offsets profile: derive the ANE block from the
+# kernelcache, splice in the XPF struct side, sign with the local Ed25519 key,
+# bundle it, and build the (unsigned, ldid-signed) app that ships it. Defaults
+# target iPhone13,2 / 24A5390f (A14 / H13).
 #
-# XPF (lara/lib/libxpf.dylib, arm64/arm64e) only runs on macOS, so the whole
-# job runs on the macos runner. The struct side (lara_offsets, carrier_offsets)
-# comes from XPF; the ANE carrier/relay/bulk + template slot map come from the
-# kernelcache (build_a14_profile.py); va_layout is the classic A14 layout.
-# slide_leak / remote_call are lara exploit-tuning blocks XPF does not resolve
-# and that are not fabricated here: drop a Worker export at
-# ci/xpf/<machine>-<build>.extra.json to splice them in. Without slide_leak the
-# profile is assembled and signed but marked incomplete (do not load on device).
+# NOTE: lara/lib/libxpf.dylib is an iOS (device) dylib -- it cannot link or run
+# on a macOS CI runner, so XPF is NOT run here. The struct side (lara_offsets,
+# carrier_offsets, va_layout, slide_leak) is supplied as a committed
+# ci/xpf/<machine>-<build>.json, produced by running XPF on a device
+# (scripts/ci/xpf_dump.m built for iOS) or by a macOS build of XPF from source.
+# The ANE carrier/relay/bulk + template slot map are derived in CI from the
+# kernelcache by build_a14_profile.py (pure Python, runs anywhere). Without the
+# committed struct file, an ANE-only draft is produced (NOT device-loadable).
 #
 # Secret: LARA_OFFSETS_ED25519_PEM (PEM private key; its public half is the
 # secondary trusted key in offsets_pubkey.h).
@@ -83,50 +83,38 @@ jobs:
           fi
           ls -l work/kernelcache
 
-      # ---- XPF: resolve struct offsets from the kernelcache ----------------
-      - name: check runner arch
+      # ---- XPF struct side -------------------------------------------------
+      # lara/lib/libxpf.dylib is an iOS (device) dylib: it cannot link or run on
+      # a macOS CI runner, so XPF is NOT run here. Provide the struct side as a
+      # committed ci/xpf/<machine>-<build>.json -- produced by running XPF on a
+      # device (scripts/ci/xpf_dump.m, built for iOS) or by a macOS build of XPF
+      # from source. Expected keys: lara_offsets (>=68), carrier_offsets,
+      # va_layout, slide_leak (+ optional remote_call).
+      - name: xpf offsets (struct side)
+        id: xpf
         run: |
-          echo "runner arch: $(uname -m)  macOS: $(sw_vers -productVersion)"
-          if [ "$(uname -m)" != "arm64" ]; then
-            echo "::error::libxpf.dylib is arm64/arm64e only; this runner is $(uname -m). Use an Apple Silicon macOS runner."
-            exit 1
-          fi
-
-      - name: build xpf_dump
-        run: |
-          clang -arch arm64 -fobjc-arc -O2 \
-            scripts/ci/xpf_dump.m \
-            lara/lib/libxpf.dylib \
-            -framework Foundation \
-            -Wl,-rpath,@executable_path/lara/lib \
-            -o work/xpf_dump
-          mkdir -p work/lara/lib
-          cp lara/lib/libxpf.dylib work/lara/lib/
-
-      - name: run xpf_dump
-        run: |
-          ./work/xpf_dump work/kernelcache > work/raw_xpf.json
-          echo "raw XPF items: $(python -c 'import json;print(len(json.load(open("work/raw_xpf.json"))))')"
-
-      - name: map to lara struct side
-        id: map
-        run: |
-          EXTRA="ci/xpf/${MACHINE}-${BUILD}.extra.json"
-          ARGS="--raw work/raw_xpf.json --out work/xpf.json"
-          [ -f "$EXTRA" ] && ARGS="$ARGS --merge $EXTRA"
-          if python scripts/xpf_to_lara.py $ARGS; then
-            echo "struct_complete=1" >> "$GITHUB_OUTPUT"
+          SRC="ci/xpf/${MACHINE}-${BUILD}.json"
+          if [ -f "$SRC" ]; then
+            cp "$SRC" work/xpf.json
+            echo "using committed XPF offsets: $SRC"
+            echo "have=1" >> "$GITHUB_OUTPUT"
           else
-            echo "struct_complete=0" >> "$GITHUB_OUTPUT"
-            echo "::warning::XPF struct side incomplete -- see missing list above"
+            echo "::warning::no $SRC -- assembling ANE-only draft (NOT device-loadable)"
+            echo "have=0" >> "$GITHUB_OUTPUT"
           fi
 
       - name: assemble profile
         run: |
-          python scripts/build_a14_profile.py \
-            --kernelcache work/kernelcache --repo . \
-            --xpf-offsets work/xpf.json \
-            --out "work/${MACHINE}-${BUILD}.profile.json" || true
+          if [ "${{ steps.xpf.outputs.have }}" = "1" ]; then
+            python scripts/build_a14_profile.py \
+              --kernelcache work/kernelcache --repo . \
+              --xpf-offsets work/xpf.json \
+              --out "work/${MACHINE}-${BUILD}.profile.json"
+          else
+            python scripts/build_a14_profile.py \
+              --kernelcache work/kernelcache --repo . \
+              --out "work/${MACHINE}-${BUILD}.profile.json" || true
+          fi
 
       - name: sign + place
         id: sign
@@ -152,7 +140,6 @@ jobs:
           name: a14-profile
           path: |
             lara/kexploit/offsets_profiles/*.signed.v4.json
-            work/raw_xpf.json
             work/*.profile.json
 
       - name: build app (ldid-signed IPA)
@@ -177,6 +164,6 @@ jobs:
           if git diff --cached --quiet; then
             echo "no change to commit"
           else
-            git commit -m "ci: sign ${MACHINE}/${BUILD} offsets profile (struct_complete=${{ steps.map.outputs.struct_complete }})"
+            git commit -m "ci: sign ${MACHINE}/${BUILD} offsets profile (xpf_struct=${{ steps.xpf.outputs.have }})"
             git push
           fi
