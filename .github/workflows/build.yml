@@ -11,7 +11,13 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-26-intel
+    # Must build with an iOS 18 SDK (Xcode 16.x): the Terminus ANE relay pins
+    # HOST_VM_INFO64 to 0x68 ints / 0x1a0 bytes (vm_statistics64), which the
+    # iOS 26/27.1 "24B156" SDK (Xcode 26.x, the macos-26 latest-stable) grew,
+    # tripping the _Static_assert in terminus_ane_read.m / terminus_bulk.m.
+    # macos-15's latest-stable Xcode is 16.x, matching the target kernel ABI
+    # for 24A5390f (iOS 27.0).
+    runs-on: macos-15
 
     steps:
       - name: checkout
